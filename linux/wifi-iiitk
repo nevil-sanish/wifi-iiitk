@@ -143,7 +143,8 @@ best() {
     rest=${rest//\\:/:} bssid=${rest:0:17} ssid=${rest:18}
     [[ $ssid == "$SSID_PREFIX"* ]] || continue
     score=$signal
-    (( ${freq%% *} >= 5000 )) && score=$(( score + 10 ))   # 5 GHz is much faster at the same signal
+    # A usable 5 GHz signal is much faster than even a perfect 2.4 GHz one.
+    (( ${freq%% *} >= 5000 && signal >= 50 )) && score=$(( score + 50 ))
     [[ $active == yes ]] && current=$score
     (( score > top )) && top=$score top_bssid=$bssid top_ssid=$ssid
   done < <(nmcli -t -f ACTIVE,SIGNAL,FREQ,BSSID,SSID dev wifi list ifname "$iface" --rescan no)
@@ -152,7 +153,8 @@ best() {
   (( top >= current + gain )) || { say "Already on a good router (score $current, best $top)."; return 0; }
   while IFS= read -r name; do
     [[ $(nmcli -g 802-11-wireless.ssid con show id "$name" 2>/dev/null) == "$top_ssid" ]] || continue
-    if nmcli -w 20 con up id "$name" ifname "$iface" ap "$top_bssid" >/dev/null 2>&1; then
+    if nmcli -w 20 con up id "$name" ifname "$iface" ap "$top_bssid" >/dev/null 2>&1 &&
+      [[ $(nmcli -g ACTIVE,BSSID dev wifi list ifname "$iface" --rescan no) == *"yes:${top_bssid//:/\\:}"* ]]; then
       say "Moved to a stronger router (score $current -> $top)."
       return 0
     fi
