@@ -42,7 +42,8 @@ Both installers ask for your login once, then start by themselves every time you
 
 ## How it works
 
-- It checks about once a minute, and straight away when you join the Wi-Fi. A sleeping phone checks less often.
+- It signs in as soon as you join the Wi-Fi. Laptops then check about once a minute.
+- To save battery, the phone reads the login page's own timer and sleeps until just before it runs out. It also reacts when the screen turns on or Android notices the login page.
 - After 3 refused logins it stops, so your account is not hammered. Fix the login, or use **Sign in now** / `wifi-iiitk check`.
 - **Speed:** it cannot raise the college's speed limit. On Linux it moves to a stronger router at start-up and after sleep. On Android it warns you about a weak signal or the slow 2.4 GHz band.
 

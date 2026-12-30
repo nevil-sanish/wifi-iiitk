@@ -11,6 +11,7 @@ import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,6 +19,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 enum class State { NO_WIFI, CHECKING, ONLINE, NEEDS_LOGIN, REJECTED, STOPPED, UNTRUSTED, OTHER_PORTAL, NO_INTERNET }
 
@@ -33,14 +35,18 @@ class Engine(private val context: Context, private val store: Store) {
     private val wakeLock = context.getSystemService(PowerManager::class.java)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "campuswifi:check")
     private val worker = Executors.newSingleThreadExecutor()
-    private val speedWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val checkQueued = AtomicBoolean()
     private val listeners = mutableSetOf<() -> Unit>()
 
     @Volatile private var network: Network? = null
-    @Volatile private var keepaliveUrl: String? = null
-    @Volatile private var wasCaptive = false
+    @Volatile private var session: Session? = null
+    @Volatile private var androidVerdict: Pair<Boolean, Boolean>? = null
+    @Volatile private var checkedAt = 0L
+
+    /** When to wake the phone for the next check, or null to just wait for something to happen. */
+    @Volatile var nextCheck: Long? = null
+        private set
     @Volatile var state = State.NO_WIFI
         private set
     @Volatile var speed: String? = null
@@ -53,23 +59,24 @@ class Engine(private val context: Context, private val store: Store) {
                 val isNew = this@Engine.network != network
                 this@Engine.network = network
                 if (isNew) {
-                    keepaliveUrl = null
+                    androidVerdict = null
                     speed = null
                 }
                 check()
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                val captive = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-                if (captive && !wasCaptive) check()
-                wasCaptive = captive
-                changed()
+                // Android tests the Wi-Fi itself; react when its opinion changes instead of asking all the time.
+                val verdict = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) to
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (androidVerdict != null && verdict != androidVerdict) check()
+                androidVerdict = verdict
             }
 
             override fun onLost(network: Network) {
                 if (this@Engine.network != network) return
                 this@Engine.network = null
-                keepaliveUrl = null
+                nextCheck = null
                 show(State.NO_WIFI)
             }
         })
@@ -77,6 +84,11 @@ class Engine(private val context: Context, private val store: Store) {
 
     fun listen(listener: () -> Unit) { listeners += listener }
     fun unlisten(listener: () -> Unit) { listeners -= listener }
+
+    /** For frequent triggers such as the screen turning on: skips if everything was fine a moment ago. */
+    fun checkIfStale() {
+        if (state != State.ONLINE || SystemClock.elapsedRealtime() - checkedAt > 60_000) check()
+    }
 
     /** [manual] checks come from a button press: they clear the failure count and always try. */
     fun check(manual: Boolean = false) {
@@ -86,7 +98,14 @@ class Engine(private val context: Context, private val store: Store) {
         wakeLock.acquire(90_000)
         worker.execute {
             checkQueued.set(false)
-            try { runCheck(manual) } finally { if (wakeLock.isHeld) wakeLock.release() }
+            try {
+                runCheck(manual)
+                checkedAt = SystemClock.elapsedRealtime()
+                nextCheck = Schedule.next(state, session, checkedAt)
+                changed()
+            } finally {
+                if (wakeLock.isHeld) wakeLock.release()
+            }
         }
     }
 
@@ -115,7 +134,7 @@ class Engine(private val context: Context, private val store: Store) {
     }
 
     private fun signIn(client: PortalClient, network: Network, portal: Probe.Captive, manual: Boolean) {
-        keepaliveUrl = null
+        session = null
         val username = store.username
         val password = store.password()
         if (username == null || password == null || !(manual || store.autoLogin)) return show(State.NEEDS_LOGIN)
@@ -123,9 +142,9 @@ class Engine(private val context: Context, private val store: Store) {
 
         when (val result = client.login(portal, username, password)) {
             is LoginResult.LoggedIn -> {
-                keepaliveUrl = result.keepaliveUrl
                 store.failures = 0
-                log("Signed in")
+                session = result.keepaliveUrl?.let { openSession(network, it) }
+                log(session?.let { "Signed in for ${it.lengthMs / 60_000} minutes" } ?: "Signed in")
                 show(State.ONLINE)
                 connectivity.reportNetworkConnectivity(network, true)
             }
@@ -145,10 +164,18 @@ class Engine(private val context: Context, private val store: Store) {
         }
     }
 
-    /** What the portal's own "keep this window open" page does in a browser. */
+    /** Opens the portal's "keep this window open" page, as a browser would, and reads its timer. */
+    private fun openSession(network: Network, url: String): Session? {
+        if (!PortalTrust.maySendPassword(URL(url))) return null
+        val page = try { HttpTransport(network::openConnection).get(url).body } catch (_: IOException) { return null }
+        return Schedule.sessionLength(page)?.let { Session(url, it, SystemClock.elapsedRealtime()) }
+    }
+
+    /** Opens that page again shortly before the time is up, which is how a browser stays signed in. */
     private fun refreshSession(network: Network) {
-        val url = keepaliveUrl?.takeIf { PortalTrust.maySendPassword(URL(it)) } ?: return
-        try { HttpTransport(network::openConnection).get(url) } catch (_: IOException) { }
+        val current = session ?: return
+        if (SystemClock.elapsedRealtime() < current.refreshDue) return
+        openSession(network, current.url)?.let { session = current.copy(refreshedAt = it.signedInAt) }
     }
 
     fun link(): Link? {
@@ -163,7 +190,7 @@ class Engine(private val context: Context, private val store: Store) {
         val network = network ?: return
         speed = "Testing…"
         changed()
-        speedWorker.execute {
+        thread {
             speed = try { "%.0f Mbps download".format(measure(network)) } catch (_: IOException) { "Speed test failed" }
             changed()
         }

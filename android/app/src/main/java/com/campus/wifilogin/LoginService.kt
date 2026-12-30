@@ -11,8 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 
 /** Keeps the app alive so it can sign in again when a session ends, even with the screen off. */
 class LoginService : Service() {
@@ -23,11 +24,19 @@ class LoginService : Service() {
     }
     private var shown: State? = null
     private val onChange = ::refresh
+    private var scheduled: Long? = null
+    private val main = Handler(Looper.getMainLooper())
+    // Costs no wake-ups: this clock stands still while the phone sleeps.
+    private val whileInUse = object : Runnable {
+        override fun run() {
+            if (getSystemService(PowerManager::class.java).isInteractive) app.engine.checkIfStale()
+            main.postDelayed(this, IN_USE_CHECK)
+        }
+    }
 
     private val wakeups = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            app.engine.check()
-            schedule()
+            if (intent.action == ACTION_TICK) app.engine.check() else app.engine.checkIfStale()
         }
     }
 
@@ -38,21 +47,19 @@ class LoginService : Service() {
         notifications.createNotificationChannel(
             NotificationChannel(PROBLEMS, getString(R.string.channel_problems), NotificationManager.IMPORTANCE_HIGH))
         startForeground(STATUS_ID, statusNotification())
-        val filter = IntentFilter(ACTION_TICK).apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
+        val filter = IntentFilter(ACTION_TICK).apply { addAction(Intent.ACTION_SCREEN_ON) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(wakeups, filter, RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(wakeups, filter)
         app.engine.listen(onChange)
         app.engine.check()
-        schedule()
+        main.postDelayed(whileInUse, IN_USE_CHECK)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
         alarms.cancel(tick)
+        main.removeCallbacks(whileInUse)
         unregisterReceiver(wakeups)
         app.engine.unlisten(onChange)
         super.onDestroy()
@@ -61,12 +68,20 @@ class LoginService : Service() {
     override fun onBind(intent: Intent?) = null
 
     private fun schedule() {
-        val minutes = if (getSystemService(PowerManager::class.java).isInteractive) 1 else 5
-        alarms.setAndAllowWhileIdle(
-            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + minutes * 60_000L, tick)
+        val next = app.engine.nextCheck
+        if (next == scheduled) return
+        scheduled = next
+        val clock = AlarmManager.ELAPSED_REALTIME_WAKEUP
+        when {
+            next == null -> alarms.cancel(tick)
+            // Allowed without a permission once "Allow background use" is on.
+            Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms() -> alarms.setExactAndAllowWhileIdle(clock, next, tick)
+            else -> alarms.setAndAllowWhileIdle(clock, next, tick)
+        }
     }
 
     private fun refresh() {
+        schedule()
         val state = app.engine.state
         if (state == shown) return
         shown = state
@@ -90,6 +105,7 @@ class LoginService : Service() {
 
     companion object {
         private const val ACTION_TICK = "com.campus.wifilogin.TICK"
+        private const val IN_USE_CHECK = 5 * 60_000L
         private const val STATUS = "status"
         private const val PROBLEMS = "problems"
         private const val STATUS_ID = 1
