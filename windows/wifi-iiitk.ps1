@@ -181,6 +181,7 @@ function Get-Loop {
 function Enable-Auto {
     $script = Join-Path $Home_ 'wifi-iiitk.ps1'
     $arguments = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$script`" run"
+    if (-not (Test-Path $RunKey)) { New-Item $RunKey -Force | Out-Null }   # missing on fresh accounts
     Set-ItemProperty $RunKey 'wifi-iiitk' "conhost.exe $arguments"
     if (-not (Get-Loop)) { Start-Process conhost.exe $arguments -WindowStyle Hidden }
     'Automatic sign-in is on, and starts by itself when you log in to Windows.'
