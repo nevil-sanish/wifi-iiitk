@@ -134,7 +134,7 @@ check() {  # one check at a time, whether from the service or by hand
 
 # Moves to a clearly stronger router. $1 = how much better it must be (signal is 0-100).
 best() {
-  local gain=${1:-15} iface name line active signal freq rest bssid ssid score current=-1 top=-1 top_bssid top_ssid
+  local gain=${1:-15} iface name active signal freq rest bssid ssid score current=-1 top=-1 top_bssid top_ssid
   read -r iface _ < <(wifi)
   [[ -n $iface ]] || { say "Not on Wi-Fi."; return 1; }
   nmcli dev wifi rescan ifname "$iface" 2>/dev/null

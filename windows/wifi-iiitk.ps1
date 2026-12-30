@@ -36,7 +36,12 @@ function Invoke-Curl([string[]]$Arguments, [string]$Secret) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $process = [System.Diagnostics.Process]::Start($start)
+    # With a UTF-8 console, .NET puts an invisible marker (BOM) in front of stdin, which would end up in
+    # the password. ASCII has no marker, and the real bytes are written directly below.
+    $encoding = $null
+    try { $encoding = [Console]::InputEncoding; [Console]::InputEncoding = [System.Text.Encoding]::ASCII } catch { }
+    try { $process = [System.Diagnostics.Process]::Start($start) }
+    finally { if ($encoding) { try { [Console]::InputEncoding = $encoding } catch { } } }
     $errors = $process.StandardError.ReadToEndAsync()
     if ($Secret) {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($Secret)

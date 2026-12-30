@@ -11,7 +11,7 @@ $app = Join-Path $root 'windows\wifi-iiitk.ps1'
 $script:bad = 0
 $servers = @()
 
-function Is($Name, $Ok, $Extra) { if ($Ok) { "ok    $Name" } else { "FAIL  $Name $Extra"; $script:bad = 1 } }
+function Is($Name, $Ok, $Extra) { if ($Ok) { "ok    $Name" } else { "FAIL  $Name $Extra"; $script:bad = 1; Get-Content (Join-Path $state 'wrong') -ErrorAction SilentlyContinue } }
 function Run($Command) { (& powershell -NoProfile -ExecutionPolicy Bypass -File $app $Command 2>&1 | Out-String).Trim() }
 function Expect($Name, $Wanted) { $out = Run 'check'; Is $Name ($out.Contains($Wanted)) "got '$out'" }
 function Save($Password) {
@@ -19,7 +19,7 @@ function Save($Password) {
     New-Object System.Management.Automation.PSCredential('student', $secure) | Export-Clixml (Join-Path $env:WIFI_IIITK_HOME 'login.xml')
 }
 function Reset($Mode = 'normal') {
-    foreach ($f in 'online', 'posts', 'kept') { Remove-Item (Join-Path $state $f) -ErrorAction SilentlyContinue }
+    foreach ($f in 'online', 'posts', 'kept', 'wrong') { Remove-Item (Join-Path $state $f) -ErrorAction SilentlyContinue }
     Set-Content (Join-Path $state 'mode') $Mode -Encoding ASCII
 }
 function Start-Portal($Certificate) {
@@ -44,7 +44,7 @@ try {
     Expect 'signs in, with an awkward password' 'Signed in.'
     Expect 'notices it is already online' 'Online.'
     Is 'refreshes the session' (Test-Path (Join-Path $state 'kept'))
-    Remove-Item (Join-Path $state 'online'); Expect 'signs in again after a timeout' 'Signed in.'
+    Remove-Item (Join-Path $state 'online') -ErrorAction SilentlyContinue; Expect 'signs in again after a timeout' 'Signed in.'
     Is 'password only ever went over https' ((Posts) -notcontains 'http')
     Save 'wrong'; Reset; Expect 'reports a refused login' 'Login refused (1 of 3)'
     Save $good; Reset 'http'; Expect 'refuses a login form without https' 'not sent'
@@ -62,7 +62,7 @@ try {
     & (Join-Path $root 'windows\install.ps1') | Out-Null
     foreach ($i in 1..30) { if (Test-Path (Join-Path $state 'online')) { break }; Start-Sleep 1 }
     Is 'background process signs in by itself' (Test-Path (Join-Path $state 'online'))
-    Remove-Item (Join-Path $state 'online')
+    Remove-Item (Join-Path $state 'online') -ErrorAction SilentlyContinue
     foreach ($i in 1..80) { if (Test-Path (Join-Path $state 'online')) { break }; Start-Sleep 1 }
     Is 'background process signs in again after a timeout' (Test-Path (Join-Path $state 'online')) (Get-Content "$folder\log.txt" | Out-String)
     $status = & "$folder\wifi-iiitk.cmd" status | Out-String

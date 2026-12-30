@@ -50,6 +50,8 @@ class Portal(http.server.BaseHTTPRequestHandler):
         if (fields.get("username"), fields.get("password"), fields.get("magic")) == (USER, PASSWORD, MAGIC):
             (state / "online").touch()
             return self.go(f"https://127.0.0.1:{ports['https']}/keepalive?0f0e0d0c")
+        # Only ever the made-up test login, so it is safe to show.
+        (state / "wrong").write_text(ascii(fields))
         self.reply(200, "Firewall authentication failed. Please try again.")
 
     def log_message(self, *_):
