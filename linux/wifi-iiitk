@@ -1,0 +1,245 @@
+#!/bin/bash
+# wifi-iiitk: keeps this laptop signed in to the IIIT Kottayam Wi-Fi. Runs as you; no root needed.
+# Idea and login steps credited to https://github.com/Sanjay-Sunil/wired
+
+DOMAIN=iiitkottayam.ac.in
+SSID_PREFIX=IIITKottayam
+PROBE=${WIFI_IIITK_PROBE:-http://connectivitycheck.gstatic.com/generate_204}
+CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/wifi-iiitk
+RUN=${XDG_RUNTIME_DIR:-/tmp/wifi-iiitk-$UID}/wifi-iiitk
+LOGIN=$CONFIG/login
+MAX_FAILS=3
+CHECK_EVERY=60
+PORTAL_LINK="https?://[^\"' <>]+/fgtauth\?[0-9a-fA-F]+"
+KEEPALIVE_LINK="https?://[^\"' <>]+/keepalive\?[0-9a-fA-F]+"
+
+umask 077
+mkdir -p "$RUN" "$CONFIG"
+
+say() { echo "$*"; }
+notify() { command -v notify-send >/dev/null && notify-send -a wifi-iiitk "Campus Wi-Fi" "$1" 2>/dev/null; }
+
+wifi() {  # prints "device connection-name" for the Wi-Fi in use
+  nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev | awk -F: '$2 == "wifi" && $3 == "connected" { print $1, $4; exit }'
+}
+
+on_campus() {
+  [[ -n $WIFI_IIITK_ANY_NETWORK ]] && return 0
+  local ssid
+  read -r IFACE _ < <(wifi)
+  [[ -n $IFACE ]] || return 1
+  ssid=$(nmcli -t -f ACTIVE,SSID dev wifi list ifname "$IFACE" --rescan no | sed -n 's/^yes://p' | head -1)
+  [[ $ssid == "$SSID_PREFIX"* ]]
+}
+
+get() { curl -qsS -m 8 --noproxy '*' ${IFACE:+--interface "$IFACE"} "$@" 2>/dev/null; }
+
+# Fetches a page only if it proves it belongs to the college. The login page is sometimes reached by
+# IP address, so there we ask curl to check the certificate against the college's name instead.
+# Returns 9 when the page cannot be trusted.
+college() {
+  local url=$1 status; shift
+  [[ $url =~ ^https://([^/:]+)(:([0-9]+))?(/.*)$ ]] || return 9
+  local host=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]:-443} path=${BASH_REMATCH[4]} name=portal.$DOMAIN
+  if [[ $host == *".$DOMAIN" ]]; then
+    get "$url" "$@"
+  elif [[ $host =~ ^[0-9.]+$ ]]; then
+    get "https://$name:$port$path" --connect-to "$name:$port:$host:$port" "$@"
+  else
+    return 9
+  fi
+  status=$?
+  [[ $status == 60 || $status == 51 ]] && return 9
+  return "$status"
+}
+
+online() { [[ $(get -o /dev/null -w '%{http_code}' "$PROBE") == 204 ]]; }
+
+fails() { cat "$RUN/fails" 2>/dev/null || echo 0; }
+
+# Sets RESULT to: online, signed-in, refused, paused, unsafe, no-login, other-portal or no-internet
+sign_in() {
+  local page url form magic user pass reply status
+  page=$(get -i "$PROBE") || { RESULT=no-internet; return; }
+  url=$(grep -oE "$PORTAL_LINK" <<<"$page" | head -1)
+  if [[ -z $url ]]; then
+    if [[ $page =~ ^HTTP/[0-9.]+\ 204 ]]; then
+      RESULT=online
+      rm -f "$RUN/fails"
+      # What the "keep this window open" page does in a browser.
+      [[ -s $RUN/keepalive ]] && college "$(<"$RUN/keepalive")" >/dev/null
+    else
+      RESULT=other-portal
+    fi
+    return
+  fi
+  rm -f "$RUN/keepalive"
+  [[ -s $LOGIN ]] || { RESULT=no-login; return; }
+  (( $(fails) >= MAX_FAILS )) && { RESULT=paused; return; }
+
+  # http:// links only bounce to the https:// form, so follow a few.
+  for _ in 1 2 3 4; do
+    if [[ $url == http://* ]]; then form=$(get -i "$url"); else form=$(college "$url" -i); fi
+    status=$?
+    (( status == 9 )) && { RESULT=unsafe; return; }
+    (( status == 0 )) || { RESULT=no-internet; return; }
+    magic=$(grep -oE 'name="magic" +value="[0-9a-fA-F]+"' <<<"$form" | grep -oE '[0-9a-fA-F]{8,}')
+    [[ -n $magic ]] && break
+    url=$(grep -oE "$PORTAL_LINK" <<<"$form" | head -1)
+    [[ -n $url ]] || { RESULT=no-internet; return; }
+  done
+  [[ -n $magic ]] || { RESULT=no-internet; return; }
+
+  { read -r user; IFS= read -r pass; } <"$LOGIN"
+  # The password goes in through stdin so it never shows up in the process list.
+  reply=$(printf '%s' "$pass" | college "${url%/fgtauth*}/" -i --data-urlencode "4Tredir=$PROBE" \
+    --data-urlencode "magic=$magic" --data-urlencode "username=$user" --data-urlencode "password@-")
+  status=$?
+  (( status == 9 )) && { RESULT=unsafe; return; }
+
+  url=$(grep -oE "$KEEPALIVE_LINK" <<<"$reply" | head -1)
+  if [[ -n $url ]] || online; then
+    [[ -n $url ]] && printf '%s' "$url" >"$RUN/keepalive"
+    rm -f "$RUN/fails"
+    RESULT=signed-in
+  elif (( status != 0 )); then
+    RESULT=no-internet
+  else
+    echo $(( $(fails) + 1 )) >"$RUN/fails"
+    RESULT=refused
+    (( $(fails) >= MAX_FAILS )) && RESULT=paused
+  fi
+}
+
+explain() {
+  case $1 in
+    online) echo "Online." ;;
+    signed-in) echo "Signed in." ;;
+    refused) echo "Login refused ($(fails) of $MAX_FAILS). Wrong password, or signed in on too many devices." ;;
+    paused) echo "Paused after $MAX_FAILS refused logins. Run 'wifi-iiitk login' to fix your login, or 'wifi-iiitk check' to retry." ;;
+    unsafe) echo "The login page could not prove it belongs to the college. Your password was not sent." ;;
+    no-login) echo "No login saved. Run 'wifi-iiitk login'." ;;
+    other-portal) echo "This network has a different login page. Open it in a browser." ;;
+    *) echo "Connected, but nothing is answering. Will keep trying." ;;
+  esac
+}
+
+check() {  # one check at a time, whether from the service or by hand
+  RESULT=
+  exec 8>"$RUN/lock"
+  flock -w 40 8 || return 1
+  sign_in
+  exec 8>&-
+}
+
+# Moves to a clearly stronger router. $1 = how much better it must be (signal is 0-100).
+best() {
+  local gain=${1:-15} iface name line active signal freq rest bssid ssid score current=-1 top=-1 top_bssid top_ssid
+  read -r iface _ < <(wifi)
+  [[ -n $iface ]] || { say "Not on Wi-Fi."; return 1; }
+  nmcli dev wifi rescan ifname "$iface" 2>/dev/null
+  sleep 4
+  while IFS=: read -r active signal freq rest; do
+    rest=${rest//\\:/:} bssid=${rest:0:17} ssid=${rest:18}
+    [[ $ssid == "$SSID_PREFIX"* ]] || continue
+    score=$signal
+    (( ${freq%% *} >= 5000 )) && score=$(( score + 10 ))   # 5 GHz is much faster at the same signal
+    [[ $active == yes ]] && current=$score
+    (( score > top )) && top=$score top_bssid=$bssid top_ssid=$ssid
+  done < <(nmcli -t -f ACTIVE,SIGNAL,FREQ,BSSID,SSID dev wifi list ifname "$iface" --rescan no)
+
+  (( current >= 0 )) || { say "Not on the campus Wi-Fi."; return 1; }
+  (( top >= current + gain )) || { say "Already on a good router (score $current, best $top)."; return 0; }
+  while IFS= read -r name; do
+    [[ $(nmcli -g 802-11-wireless.ssid con show id "$name" 2>/dev/null) == "$top_ssid" ]] || continue
+    if nmcli -w 20 con up id "$name" ifname "$iface" ap "$top_bssid" >/dev/null 2>&1; then
+      say "Moved to a stronger router (score $current -> $top)."
+      return 0
+    fi
+  done < <(nmcli -g NAME,TYPE con show | sed -n 's/:802-11-wireless$//p')
+  say "Could not move to the stronger router; staying connected."
+}
+
+run() {
+  local last="" events status before now rank=0
+  exec {events}< <(exec nmcli monitor 2>/dev/null)
+  before=0
+  while true; do
+    now=$(date +%s)
+    # Start-up, or the clock jumped because the laptop was asleep. Remembered until Wi-Fi is back.
+    (( now - before > CHECK_EVERY + 60 )) && rank=1
+    if on_campus; then
+      (( rank )) && { best 15; rank=0; }
+      check
+      if [[ $RESULT != "$last" || $RESULT == signed-in ]]; then
+        explain "$RESULT"
+        [[ $RESULT == paused || $RESULT == unsafe ]] && notify "$(explain "$RESULT")"
+      fi
+      last=$RESULT
+    else
+      last=
+    fi
+    before=$(date +%s)
+
+    read -r -t "$CHECK_EVERY" -u "$events" _
+    status=$?
+    if (( status == 0 )); then
+      while read -r -t 1 -u "$events" _; do :; done   # let a burst of network changes settle
+    elif (( status <= 128 )); then                    # NetworkManager restarted
+      exec {events}<&-
+      sleep 5
+      exec {events}< <(exec nmcli monitor 2>/dev/null)
+    fi
+  done
+}
+
+login() {
+  local user pass
+  { : </dev/tty; } 2>/dev/null || { say "Run 'wifi-iiitk login' in a terminal to save your login."; return 1; }
+  read -rp "College Wi-Fi username: " user </dev/tty
+  IFS= read -rsp "Password (hidden): " pass </dev/tty; echo
+  [[ -n $user && -n $pass ]] || { say "Nothing saved."; return 1; }
+  printf '%s\n%s\n' "$user" "$pass" >"$LOGIN"
+  rm -f "$RUN/fails"
+  say "Saved in $LOGIN (only your user can read it)."
+}
+
+status() {
+  on_campus && say "Network:  campus Wi-Fi" || say "Network:  not on the campus Wi-Fi"
+  online && say "Internet: working" || say "Internet: not working"
+  [[ -s $LOGIN ]] && say "Login:    saved" || say "Login:    not saved (run 'wifi-iiitk login')"
+  say "Service:  $(systemctl --user is-active wifi-iiitk)"
+  (( $(fails) )) && say "Refused:  $(fails) of $MAX_FAILS"
+  return 0
+}
+
+case $1 in
+  run) run ;;
+  login) login && { rm -f "$RUN/keepalive"; on_campus && { check; explain "$RESULT"; }; } ;;
+  check) rm -f "$RUN/fails"; on_campus || { say "Not on the campus Wi-Fi."; exit 1; }; check; explain "$RESULT"
+         [[ $RESULT == online || $RESULT == signed-in ]] ;;
+  status) status ;;
+  best) best 1 ;;
+  log) journalctl --user -u wifi-iiitk -n 40 --no-pager ;;
+  on) systemctl --user enable --now wifi-iiitk ;;
+  off) systemctl --user disable --now wifi-iiitk ;;
+  forget) rm -f "$LOGIN"; say "Saved login deleted." ;;
+  uninstall)
+    systemctl --user disable --now wifi-iiitk 2>/dev/null
+    rm -rf "$CONFIG" "$RUN" "$HOME/.config/systemd/user/wifi-iiitk.service" "$HOME/.local/bin/wifi-iiitk"
+    systemctl --user daemon-reload
+    say "wifi-iiitk and your saved login are gone." ;;
+  *) cat <<'H'
+wifi-iiitk: stay signed in to the IIIT Kottayam Wi-Fi
+
+  wifi-iiitk login      save or change your college login
+  wifi-iiitk status     show what is going on
+  wifi-iiitk check      sign in now
+  wifi-iiitk best       move to the strongest router
+  wifi-iiitk log        recent activity
+  wifi-iiitk on | off   start or stop automatic sign-in
+  wifi-iiitk forget     delete the saved login
+  wifi-iiitk uninstall  remove everything
+H
+  ;;
+esac

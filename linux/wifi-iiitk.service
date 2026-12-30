@@ -1,0 +1,10 @@
+[Unit]
+Description=Stay signed in to the IIIT Kottayam Wi-Fi
+
+[Service]
+ExecStart=%h/.local/bin/wifi-iiitk run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

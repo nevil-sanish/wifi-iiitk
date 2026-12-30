@@ -1,0 +1,60 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/page"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+    <ScrollView android:layout_width="match_parent" android:layout_height="match_parent" android:clipToPadding="false">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="32dp"
+            android:paddingBottom="32dp">
+
+            <TextView android:id="@+id/status" style="@style/Heading" android:textSize="36sp" android:accessibilityLiveRegion="polite" />
+            <TextView android:id="@+id/status_detail" style="@style/Body" android:textSize="16sp" />
+            <Button android:id="@+id/sign_in" style="@style/Primary" android:text="@string/sign_in" />
+
+            <LinearLayout android:id="@+id/battery_card" style="@style/Card">
+                <TextView style="@style/Heading" android:text="@string/battery_title" />
+                <TextView style="@style/Body" android:text="@string/battery_note" />
+                <Button android:id="@+id/battery" style="@style/Primary" android:text="@string/battery" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/Card">
+                <TextView style="@style/Heading" android:text="@string/login_title" />
+                <LinearLayout android:id="@+id/login_form" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+                    <TextView style="@style/Body" android:text="@string/login_note" />
+                    <EditText android:id="@+id/username" style="@style/Field" android:hint="@string/username" android:inputType="textNoSuggestions" android:autofillHints="username" android:imeOptions="actionNext" />
+                    <EditText android:id="@+id/password" android:fontFamily="sans-serif" style="@style/Field" android:hint="@string/password" android:inputType="textPassword" android:autofillHints="password" android:imeOptions="actionDone" />
+                    <Button android:id="@+id/save" style="@style/Primary" android:text="@string/save" />
+                </LinearLayout>
+                <LinearLayout android:id="@+id/login_saved" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+                    <TextView android:id="@+id/saved_name" style="@style/Body" />
+                    <Switch android:id="@+id/auto" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:text="@string/auto" android:textColor="@color/text" android:textSize="16sp" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+                        <Button android:id="@+id/change" style="@style/Quiet" android:text="@string/change" />
+                        <Button android:id="@+id/forget" style="@style/Quiet" android:text="@string/forget" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout android:id="@+id/link_card" style="@style/Card">
+                <TextView style="@style/Heading" android:text="@string/link_title" />
+                <TextView android:id="@+id/link" style="@style/Body" android:textColor="@color/text" />
+                <TextView android:id="@+id/link_hint" style="@style/Body" />
+                <TextView android:id="@+id/speed_result" style="@style/Heading" android:layout_marginTop="12dp" android:accessibilityLiveRegion="polite" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp">
+                    <Button android:id="@+id/speed_test" style="@style/Quiet" android:text="@string/speed_test" />
+                    <Button android:id="@+id/wifi_settings" style="@style/Quiet" android:text="@string/wifi_settings" />
+                </LinearLayout>
+                <TextView style="@style/Body" android:textSize="13sp" android:text="@string/speed_note" />
+            </LinearLayout>
+
+            <LinearLayout android:id="@+id/history_card" style="@style/Card">
+                <TextView style="@style/Heading" android:text="@string/history_title" />
+                <TextView android:id="@+id/history" style="@style/Body" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

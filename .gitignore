@@ -1,0 +1,19 @@
+.gradle/
+build/
+local.properties
+.idea/
+.kotlin/
+.remember/
+__pycache__/
+
+# never commit logins or signing keys
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+signing.properties
+login
+login.xml
+.env*
+*.apk
